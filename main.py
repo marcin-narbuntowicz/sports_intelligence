@@ -1,7 +1,7 @@
+from collectors.sportsdb_collector import SportsDBCollector
 
-from collectors.matches_collector import get_matches
-from storage.json_storage import save_matches
+collector = SportsDBCollector()
 
-print("sports_intelligence")
-matches = get_matches()
-save_matches(matches)
+leagues = collector.get_leagues()
+
+print(f"Found {len(leagues)} leagues")
