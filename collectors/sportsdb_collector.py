@@ -1,5 +1,7 @@
+
 import requests
 from config.settings import BASE_URL
+
 
 class SportsDBCollector:
     BASE_URL = BASE_URL
@@ -10,10 +12,12 @@ class SportsDBCollector:
             f"{self.BASE_URL}/all_leagues.php",
             headers={
                 "User-Agent": "Mozilla/5.0"
-            }
+            },
+            timeout=30
         )
 
-        print("STATUS:", response.status_code)
-        print("BODY:", response.text[:500])
+        response.raise_for_status()
 
-        return []
+        data = response.json()
+
+        return data["leagues"]

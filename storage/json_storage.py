@@ -1,8 +1,13 @@
 import json
+from pathlib import Path
 
-from config.settings import DATA_FILE
-def save_matches(matches):
-    with open(DATA_FILE, "w") as file:
-        json.dump(matches, file, indent=4)
 
-    print(f"Saved {len(matches)} matches")
+def save_json(data, filename):
+    file_path = Path("data") / filename
+
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(file_path, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=4, ensure_ascii=False)
+
+    print(f"Data saved to: {file_path}")
