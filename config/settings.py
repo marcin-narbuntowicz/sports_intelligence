@@ -1,3 +1,10 @@
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
 class HttpConfig:
     MAX_ATTEMPTS = 3
     DEFAULT_RETRY_DELAY = 60
@@ -11,3 +18,13 @@ class SportsDBConfig:
     BASE_URL = (
         f"https://www.thesportsdb.com/api/v1/json/{API_KEY}"
     )
+
+
+class OddsAPIConfig:
+    API_KEY = os.getenv("ODDS_API_KEY")
+    BASE_URL = "https://api.the-odds-api.com/v4"
+
+    DEFAULT_REGIONS = "eu"
+    DEFAULT_MARKETS = "h2h"
+    DEFAULT_ODDS_FORMAT = "decimal"
+    DEFAULT_DATE_FORMAT = "iso"
