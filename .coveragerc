@@ -1,0 +1,17 @@
+[run]
+branch = True
+source = .
+omit =
+    tests/*
+    .venv/*
+    collectors/sofascore_collector.py
+    collectors/matches_collector.py
+    collectors/base_collector.py
+
+[report]
+show_missing = True
+skip_empty = True
+precision = 2
+
+[html]
+directory = htmlcov
