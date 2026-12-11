@@ -1,6 +1,6 @@
 
 import pandas as pd
-
+from processing.type_conversion import convert_to_utc
 
 ODDS_COLUMNS = [
     "event_id",
@@ -18,6 +18,11 @@ ODDS_COLUMNS = [
     "price"
 ]
 
+ODDS_TIMESTAMP_COLUMNS = [
+    "commence_time",
+    "bookmaker_last_update",
+    "market_last_update"
+]
 
 ODDS_DTYPES = {
     "event_id": "string",
@@ -86,5 +91,10 @@ def normalize_odds(raw_odds: list[dict]) -> pd.DataFrame:
         normalized_records,
         columns=ODDS_COLUMNS
     )
+
+    for column in ODDS_TIMESTAMP_COLUMNS:
+        normalized_df[column] = convert_to_utc(
+            normalized_df[column]
+        )
 
     return normalized_df.astype(ODDS_DTYPES)

@@ -372,5 +372,55 @@ class TestOddsNormalizer(unittest.TestCase):
         )
 
 
+    def test_mixed_timestamp_formats(self):
+        first_event = deepcopy(self.raw_odds[0])
+        second_event = deepcopy(self.raw_odds[0])
+
+        second_event["id"] = "TEST_EVENT_002"
+
+        second_event["commence_time"] = (
+            "2026-12-12T16:00:00+01:00"
+        )
+
+        second_event["bookmakers"][0]["last_update"] = (
+            "2026-12-10T13:00:00+01:00"
+        )
+
+        second_event["bookmakers"][0]["markets"][0][
+            "last_update"
+        ] = "2026-12-10T13:59:00+02:00"
+
+        result = normalize_odds([
+            first_event,
+            second_event
+        ])
+
+        expected_timestamps = {
+            "commence_time": pd.Timestamp(
+                "2026-12-12T15:00:00Z"
+            ),
+            "bookmaker_last_update": pd.Timestamp(
+                "2026-12-10T12:00:00Z"
+            ),
+            "market_last_update": pd.Timestamp(
+                "2026-12-10T11:59:00Z"
+            )
+        }
+
+        self.assertEqual(result.shape, (6, 13))
+
+        for column, expected in expected_timestamps.items():
+            with self.subTest(column=column):
+                self.assertEqual(
+                    result[column].tolist(),
+                    [expected] * 6
+                )
+
+                self.assertEqual(
+                    str(result[column].dtype),
+                    "datetime64[ns, UTC]"
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
