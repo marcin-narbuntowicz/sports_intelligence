@@ -28,3 +28,9 @@ class OddsAPIConfig:
     DEFAULT_MARKETS = "h2h"
     DEFAULT_ODDS_FORMAT = "decimal"
     DEFAULT_DATE_FORMAT = "iso"
+
+
+class EventMatchingConfig:
+    """Configuration for cross-provider event matching."""
+
+    DEFAULT_TIMESTAMP_TOLERANCE_MINUTES = 15
