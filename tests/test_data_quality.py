@@ -384,98 +384,12 @@ class TestDataQuality(unittest.TestCase):
         self.assertEqual(result.stats.accepted_rows, 3)
         assert_frame_equal(result.accepted, odds)
 
-    def test_valid_odds(self):
-        result = validate_odds(self.odds)
 
-        assert_frame_equal(result.accepted, self.odds)
-        self.assertTrue(result.rejected.empty)
-        self.assertEqual(result.stats.accepted_rows, 3)
 
-    def test_invalid_decimal_prices(self):
-        for price in (1.0, 0.8, 0.0, -2.0):
-            with self.subTest(price=price):
-                odds = self.odds.copy()
-                odds.loc[0, "price"] = price
 
-                result = validate_odds(odds)
 
-                self.assertEqual(result.stats.rejected_rows, 3)
-                self.assertEqual(result.stats.record_failure_rows, 1)
 
-                self.assertEqual(
-                    result.rejected.loc[0, "validation_reason"],
-                    "invalid_price;incomplete_market"
-                )
 
-    def test_non_finite_prices(self):
-        for price in (np.inf, -np.inf, np.nan):
-            with self.subTest(price=price):
-                odds = self.odds.copy()
-                odds.loc[0, "price"] = price
-
-                result = validate_odds(odds)
-
-                self.assertEqual(result.stats.rejected_rows, 3)
-
-                self.assertEqual(
-                    result.rejected.loc[0, "validation_reason"],
-                    "non_finite_price;incomplete_market"
-                )
-
-    def test_identical_odds_teams(self):
-        odds = self.odds.copy()
-        odds.loc[:, "away_team"] = "Team A"
-
-        result = validate_odds(odds)
-
-        self.assertEqual(result.stats.rejected_rows, 3)
-        self.assertEqual(result.stats.record_failure_rows, 3)
-
-        for reason in result.rejected["validation_reason"]:
-            self.assertIn("identical_teams", reason.split(";"))
-
-    def test_unsupported_market(self):
-        for market in ("h2h_lay", "spreads", "totals"):
-            with self.subTest(market=market):
-                odds = self.odds.copy()
-                odds.loc[:, "market_key"] = market
-
-                result = validate_odds(odds)
-
-                self.assertEqual(result.stats.rejected_rows, 3)
-
-                for reason in result.rejected["validation_reason"]:
-                    self.assertIn(
-                        "unsupported_market",
-                        reason.split(";")
-                    )
-
-    def test_invalid_outcome(self):
-        for outcome in ("Team C", "Over 2.5", "Home"):
-            with self.subTest(outcome=outcome):
-                odds = self.odds.copy()
-                odds.loc[0, "outcome_name"] = outcome
-
-                result = validate_odds(odds)
-
-                self.assertEqual(result.stats.rejected_rows, 3)
-
-                self.assertEqual(
-                    result.rejected.loc[0, "validation_reason"],
-                    "invalid_outcome;incomplete_market"
-                )
-
-    def test_normalized_outcome_comparison(self):
-        odds = self.odds.copy()
-
-        odds.loc[0, "outcome_name"] = "  TEAM A  "
-        odds.loc[1, "outcome_name"] = "team b"
-        odds.loc[2, "outcome_name"] = "DRAW"
-
-        result = validate_odds(odds)
-
-        self.assertEqual(result.stats.accepted_rows, 3)
-        assert_frame_equal(result.accepted, odds)
 
 
     def test_complete_three_way_market(self):

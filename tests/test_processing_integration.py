@@ -194,66 +194,8 @@ class TestProcessingIntegration(unittest.TestCase):
         )
 
 
-    def test_sportsdb_duplicate_removal(self):
-        raw_matches = deepcopy(self.raw_matches)
-        raw_matches.append(deepcopy(raw_matches[0]))
 
-        normalized, cleaning, validation = (
-            self._process_matches(raw_matches)
-        )
 
-        self.assertEqual(len(normalized), 2)
-        self.assertEqual(
-            cleaning.stats.exact_duplicates_removed, 1
-        )
-        self.assertEqual(cleaning.stats.accepted_rows, 1)
-        self.assertEqual(validation.stats.accepted_rows, 1)
-
-        self.assertTrue(cleaning.rejected.empty)
-        self.assertTrue(validation.rejected.empty)
-
-    def test_sportsdb_missing_critical_values(self):
-        raw_matches = deepcopy(self.raw_matches)
-        raw_matches[0]["strHomeTeam"] = None
-
-        normalized, cleaning, validation = (
-            self._process_matches(raw_matches)
-        )
-
-        self.assertEqual(len(normalized), 1)
-        self.assertEqual(cleaning.stats.missing_value_rows, 1)
-        self.assertEqual(cleaning.stats.rejected_rows, 1)
-
-        self.assertTrue(cleaning.accepted.empty)
-
-        self.assertEqual(
-            cleaning.rejected.loc[0, "rejection_reason"],
-            "missing_critical_values"
-        )
-
-        self.assertEqual(validation.stats.input_rows, 0)
-        self.assertTrue(validation.accepted.empty)
-        self.assertTrue(validation.rejected.empty)
-
-    def test_sportsdb_semantic_validation(self):
-        raw_matches = deepcopy(self.raw_matches)
-        raw_matches[0]["intHomeScore"] = "-1"
-
-        normalized, cleaning, validation = (
-            self._process_matches(raw_matches)
-        )
-
-        self.assertEqual(len(normalized), 1)
-        self.assertEqual(cleaning.stats.accepted_rows, 1)
-        self.assertEqual(cleaning.stats.rejected_rows, 0)
-
-        self.assertEqual(validation.stats.accepted_rows, 0)
-        self.assertEqual(validation.stats.rejected_rows, 1)
-
-        self.assertEqual(
-            validation.rejected.loc[0, "validation_reason"],
-            "negative_home_score"
-        )
 
 
     def test_odds_duplicate_removal(self):

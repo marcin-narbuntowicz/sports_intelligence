@@ -15,7 +15,7 @@ __pycache__/
 .DS_Store
 
 # Generated runtime data
-/data/*.json
+/data/
 
 # Test and coverage artifacts
 .pytest_cache/

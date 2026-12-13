@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -34,3 +35,14 @@ class EventMatchingConfig:
     """Configuration for cross-provider event matching."""
 
     DEFAULT_TIMESTAMP_TOLERANCE_MINUTES = 15
+
+
+class StorageConfig:
+    """Configuration for local JSON data storage."""
+
+    PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+    DEFAULT_DIRECTORY = PROJECT_ROOT / "data"
+
+    JSON_ENCODING = "utf-8"
+    JSON_INDENT = 4
