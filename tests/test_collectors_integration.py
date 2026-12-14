@@ -188,7 +188,8 @@ class TestCollectorsIntegration(unittest.TestCase):
                     headers={
                         "User-Agent": HttpConfig.USER_AGENT
                     },
-                    timeout=HttpConfig.TIMEOUT
+                    timeout=HttpConfig.TIMEOUT,
+                    allow_redirects=False,
                 )
             ]
         )
@@ -380,7 +381,7 @@ class TestCollectorsIntegration(unittest.TestCase):
 
         self.assertEqual(
             error.endpoint,
-            "sports/soccer_epl/odds",
+            "sports/odds",
         )
 
         self.assertEqual(

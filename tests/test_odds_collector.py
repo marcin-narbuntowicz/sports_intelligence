@@ -85,7 +85,8 @@ class TestOddsCollector(unittest.TestCase):
             headers={
                 "User-Agent": HttpConfig.USER_AGENT
             },
-            timeout=HttpConfig.TIMEOUT
+            timeout=HttpConfig.TIMEOUT,
+            allow_redirects=False,
         )
 
         mock_response.json.assert_called_once_with()
@@ -144,7 +145,8 @@ class TestOddsCollector(unittest.TestCase):
             headers={
                 "User-Agent": HttpConfig.USER_AGENT
             },
-            timeout=HttpConfig.TIMEOUT
+            timeout=HttpConfig.TIMEOUT,
+            allow_redirects=False,
         )
 
     @patch("collectors.odds_collector.requests.get")
@@ -270,13 +272,15 @@ class TestOddsCollector(unittest.TestCase):
                 with self.assertRaises(
                     expected_type
                 ) as context:
-                    self.collector._request("sports")
+                    self.collector._request(
+                        "sports/soccer_epl/odds"
+                    )
 
                 error = context.exception
 
                 self.assertIs(type(error), expected_type)
                 self.assertEqual(error.provider, "Odds API")
-                self.assertEqual(error.endpoint, "sports")
+                self.assertEqual(error.endpoint, "sports/odds")
                 self.assertEqual(error.status_code, status_code)
                 self.assertEqual(error.attempt, 1)
 
@@ -288,7 +292,11 @@ class TestOddsCollector(unittest.TestCase):
                 )
 
                 mock_get.assert_called_once()
-                mock_response.json.assert_not_called()
+
+                if 400 <= status_code < 500:
+                    mock_response.json.assert_called_once()
+                else:
+                    mock_response.json.assert_not_called()
 
 
     @patch("collectors.odds_collector.requests.get")
@@ -333,7 +341,9 @@ class TestOddsCollector(unittest.TestCase):
                     target_type
                 ) as context:
                     try:
-                        self.collector._request("sports")
+                        self.collector._request(
+                            "sports/soccer_epl/odds"
+                        )
 
                     except target_type:
                         formatted_traceback = (
@@ -352,7 +362,7 @@ class TestOddsCollector(unittest.TestCase):
                 self.assertIs(type(error), target_type)
                 self.assertIsNot(error, original_error)
                 self.assertEqual(error.provider, "Odds API")
-                self.assertEqual(error.endpoint, "sports")
+                self.assertEqual(error.endpoint, "sports/odds")
                 self.assertEqual(error.message, message)
                 self.assertEqual(error.attempt, 1)
 
@@ -588,7 +598,8 @@ class TestOddsCollector(unittest.TestCase):
                 self.assertEqual(error.endpoint, "sports/odds")
                 self.assertEqual(
                     error.message,
-                    "sport_key must be a non-empty string.",
+                    "sport_key must contain only lowercase ASCII "
+                    "letters, digits, or underscores."
                 )
 
                 self.assertIsNone(error.status_code)
@@ -787,7 +798,7 @@ class TestOddsCollector(unittest.TestCase):
 
         mock_get.assert_called_once()
 
-        mock_response.json.assert_not_called()
+        mock_response.json.assert_called_once()
 
     @patch("collectors.odds_collector.requests.get")
     def test_quota_preserved_after_network_failure(
@@ -819,7 +830,9 @@ class TestOddsCollector(unittest.TestCase):
                     (CollectorNetworkError, CollectorTimeoutError)
                 ):
 
-                    self.collector._request("sports")
+                    self.collector._request(
+                        "sports/soccer_epl/odds"
+                    )
 
                 self._assert_quota(498, 2, 1)
 
@@ -996,15 +1009,16 @@ class TestOddsCollector(unittest.TestCase):
 
         self.assertEqual(error.status_code, 429)
         self.assertEqual(error.attempt, 1)
+        self.assertEqual(error.retry_after, 60.0)
         self.assertEqual(
             error.endpoint,
-            "sports/soccer_epl/odds",
+            "sports/odds",
         )
 
         self._assert_quota(497, 3, 0)
 
         mock_get.assert_called_once()
-        response.json.assert_not_called()
+        response.json.assert_called_once()
 
     @patch("collectors.odds_collector.requests.get")
     def test_configuration_failure_without_http_request(
