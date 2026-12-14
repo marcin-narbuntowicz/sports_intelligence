@@ -2,7 +2,14 @@ import traceback
 import unittest
 
 import requests
-
+from collectors.exceptions import (
+    CollectorConfigurationError,
+    CollectorNetworkError,
+    CollectorTimeoutError,
+    CollectorHTTPError,
+    CollectorResponseError,
+    RateLimitError,
+)
 from unittest.mock import Mock, patch
 
 from requests.structures import CaseInsensitiveDict
@@ -172,32 +179,41 @@ class TestOddsCollector(unittest.TestCase):
             "INVALID_EXTERNAL_KEY"
         )
 
+
     def test_missing_api_key(self):
-
         with patch.object(OddsAPIConfig, "API_KEY", None):
-
-            with self.assertRaises(ValueError) as context:
+            with self.assertRaises(
+                CollectorConfigurationError
+            ) as context:
                 OddsCollector()
 
+        error = context.exception
+
+        self.assertEqual(error.provider, "Odds API")
+        self.assertEqual(error.endpoint, "configuration")
+        self.assertIsNone(error.status_code)
+        self.assertIsNone(error.attempt)
+
         self.assertEqual(
-            str(context.exception),
-            "ODDS_API_KEY is missing. "
-            "Please configure it in the .env file."
+            error.message,
+            "ODDS_API_KEY is missing or invalid. "
+            "Please configure it in the .env file.",
         )
 
     def test_empty_api_key(self):
-
         with patch.object(OddsAPIConfig, "API_KEY", ""):
-
-            with self.assertRaises(ValueError):
+            with self.assertRaises(
+                CollectorConfigurationError
+            ):
                 OddsCollector()
 
     def test_whitespace_api_key(self):
-
         with patch.object(OddsAPIConfig, "API_KEY", "   "):
-
-            with self.assertRaises(ValueError):
+            with self.assertRaises(
+                CollectorConfigurationError
+            ):
                 OddsCollector()
+
 
     @patch("requests.get")
     def test_initialization_without_http_requests(self, mock_get):
@@ -231,15 +247,18 @@ class TestOddsCollector(unittest.TestCase):
             second_collector.last_request_cost
         )
 
+
     @patch("collectors.odds_collector.requests.get")
     def test_http_errors(self, mock_get):
+        test_cases = [
+            (401, CollectorHTTPError),
+            (403, CollectorHTTPError),
+            (429, RateLimitError),
+            (500, CollectorHTTPError),
+        ]
 
-        status_codes = [401, 403, 429, 500]
-
-        for status_code in status_codes:
-
+        for status_code, expected_type in test_cases:
             with self.subTest(status_code=status_code):
-
                 mock_get.reset_mock()
 
                 mock_response = Mock()
@@ -249,88 +268,114 @@ class TestOddsCollector(unittest.TestCase):
                 mock_get.return_value = mock_response
 
                 with self.assertRaises(
-                    requests.HTTPError
+                    expected_type
                 ) as context:
-
                     self.collector._request("sports")
 
-                self.assertEqual(
-                    str(context.exception),
-                    f"Odds API returned HTTP {status_code}"
-                )
+                error = context.exception
+
+                self.assertIs(type(error), expected_type)
+                self.assertEqual(error.provider, "Odds API")
+                self.assertEqual(error.endpoint, "sports")
+                self.assertEqual(error.status_code, status_code)
+                self.assertEqual(error.attempt, 1)
+
+                self.assertIsNone(error.retry_after)
 
                 self.assertNotIn(
                     self.collector.api_key,
-                    str(context.exception)
+                    str(error),
                 )
 
                 mock_get.assert_called_once()
-
                 mock_response.json.assert_not_called()
+
 
     @patch("collectors.odds_collector.requests.get")
     def test_network_exceptions(self, mock_get):
-
-        exception_types = [
-            requests.ConnectionError,
-            requests.Timeout,
-            requests.ConnectTimeout,
-            requests.ReadTimeout
+        test_cases = [
+            (
+                requests.ConnectionError,
+                CollectorNetworkError,
+                "Request communication failed",
+            ),
+            (
+                requests.Timeout,
+                CollectorTimeoutError,
+                "Request timed out",
+            ),
+            (
+                requests.ConnectTimeout,
+                CollectorTimeoutError,
+                "Request timed out",
+            ),
+            (
+                requests.ReadTimeout,
+                CollectorTimeoutError,
+                "Request timed out",
+            ),
         ]
 
-        for exception_type in exception_types:
-
+        for source_type, target_type, message in test_cases:
             with self.subTest(
-                exception_type=exception_type.__name__
+                exception_type=source_type.__name__
             ):
-
                 mock_get.reset_mock()
 
-                mock_get.side_effect = exception_type(
+                original_error = source_type(
                     f"Simulated failure: "
                     f"{self.collector.api_key}"
                 )
 
-                with self.assertRaises(
-                    requests.RequestException
-                ) as context:
+                mock_get.side_effect = original_error
 
+                with self.assertRaises(
+                    target_type
+                ) as context:
                     try:
                         self.collector._request("sports")
 
-                    except requests.RequestException:
-
+                    except target_type:
                         formatted_traceback = (
                             traceback.format_exc()
                         )
 
                         self.assertNotIn(
                             self.collector.api_key,
-                            formatted_traceback
+                            formatted_traceback,
                         )
 
                         raise
 
-                self.assertEqual(
-                    str(context.exception),
-                    f"Odds API request failed: "
-                    f"{exception_type.__name__}"
-                )
+                error = context.exception
 
-                self.assertNotIn(
-                    self.collector.api_key,
-                    str(context.exception)
-                )
+                self.assertIs(type(error), target_type)
+                self.assertIsNot(error, original_error)
+                self.assertEqual(error.provider, "Odds API")
+                self.assertEqual(error.endpoint, "sports")
+                self.assertEqual(error.message, message)
+                self.assertEqual(error.attempt, 1)
 
-                self.assertTrue(
-                    context.exception.__suppress_context__
-                )
+                self.assertIsNone(error.status_code)
+                self.assertIsNone(error.retry_after)
+                self.assertIsNone(error.__context__)
+                self.assertIsNone(error.__cause__)
+
+                for representation in (
+                    str(error),
+                    repr(error),
+                    repr(vars(error)),
+                ):
+                    self.assertNotIn(
+                        self.collector.api_key,
+                        representation,
+                    )
 
                 mock_get.assert_called_once()
 
+
     @patch("collectors.odds_collector.requests.get")
     def test_invalid_json_responses(self, mock_get):
-
         invalid_bodies = {
             "html": b"<html>Server error</html>",
             "empty": b"",
@@ -338,13 +383,11 @@ class TestOddsCollector(unittest.TestCase):
             "sensitive": (
                 f"Invalid response: "
                 f"{self.collector.api_key}"
-            ).encode("utf-8")
+            ).encode("utf-8"),
         }
 
         for scenario, body in invalid_bodies.items():
-
             with self.subTest(scenario=scenario):
-
                 mock_get.reset_mock()
 
                 response = requests.Response()
@@ -354,39 +397,51 @@ class TestOddsCollector(unittest.TestCase):
 
                 mock_get.return_value = response
 
-                with self.assertRaises(ValueError) as context:
-
+                with self.assertRaises(
+                    CollectorResponseError
+                ) as context:
                     try:
                         self.collector._request("sports")
 
-                    except ValueError:
-
+                    except CollectorResponseError:
                         formatted_traceback = (
                             traceback.format_exc()
                         )
 
                         self.assertNotIn(
                             self.collector.api_key,
-                            formatted_traceback
+                            formatted_traceback,
                         )
 
                         raise
 
+                error = context.exception
+
+                self.assertEqual(error.provider, "Odds API")
+                self.assertEqual(error.endpoint, "sports")
+                self.assertEqual(error.status_code, 200)
+                self.assertEqual(error.attempt, 1)
                 self.assertEqual(
-                    str(context.exception),
-                    "Odds API returned invalid JSON."
+                    error.message,
+                    "Invalid JSON response",
                 )
 
-                self.assertNotIn(
-                    self.collector.api_key,
-                    str(context.exception)
-                )
+                self.assertIsNone(error.__context__)
+                self.assertIsNone(error.__cause__)
 
-                self.assertTrue(
-                    context.exception.__suppress_context__
-                )
+                for representation in (
+                    str(error),
+                    repr(error),
+                    repr(vars(error)),
+                ):
+                    self.assertNotIn(
+                        self.collector.api_key,
+                        representation,
+                    )
 
                 mock_get.assert_called_once()
+
+
     @patch.object(OddsCollector, "_request")
     def test_get_sports(self, mock_request):
 
@@ -501,9 +556,9 @@ class TestOddsCollector(unittest.TestCase):
                     params=expected_params
                 )
 
+
     @patch.object(OddsCollector, "_request")
     def test_invalid_sport_keys(self, mock_request):
-
         invalid_sport_keys = [
             "",
             "   ",
@@ -512,30 +567,35 @@ class TestOddsCollector(unittest.TestCase):
             1.5,
             True,
             [],
-            {}
+            {},
         ]
 
         for sport_key in invalid_sport_keys:
-
             with self.subTest(
                 sport_key=sport_key,
-                input_type=type(sport_key).__name__
+                input_type=type(sport_key).__name__,
             ):
-
                 mock_request.reset_mock()
 
                 with self.assertRaises(
-                    ValueError
+                    CollectorConfigurationError
                 ) as context:
-
                     self.collector.get_odds(sport_key)
 
+                error = context.exception
+
+                self.assertEqual(error.provider, "Odds API")
+                self.assertEqual(error.endpoint, "sports/odds")
                 self.assertEqual(
-                    str(context.exception),
-                    "sport_key must be a non-empty string."
+                    error.message,
+                    "sport_key must be a non-empty string.",
                 )
 
+                self.assertIsNone(error.status_code)
+                self.assertIsNone(error.attempt)
+
                 mock_request.assert_not_called()
+
 
     def _assert_quota(self, remaining, used, last_cost):
 
@@ -719,7 +779,7 @@ class TestOddsCollector(unittest.TestCase):
 
         mock_get.return_value = mock_response
 
-        with self.assertRaises(requests.HTTPError):
+        with self.assertRaises(RateLimitError):
 
             self.collector._request("sports")
 
@@ -756,7 +816,7 @@ class TestOddsCollector(unittest.TestCase):
                 )
 
                 with self.assertRaises(
-                    requests.RequestException
+                    (CollectorNetworkError, CollectorTimeoutError)
                 ):
 
                     self.collector._request("sports")
@@ -781,7 +841,7 @@ class TestOddsCollector(unittest.TestCase):
 
         mock_get.return_value = response
 
-        with self.assertRaises(ValueError):
+        with self.assertRaises(CollectorResponseError):
 
             self.collector._request("sports")
 
@@ -810,6 +870,157 @@ class TestOddsCollector(unittest.TestCase):
         self._assert_quota(498, 2, 1)
 
         mock_get.assert_called_once()
+
+
+    def test_invalid_api_key_types(self):
+        invalid_keys = [
+            123,
+            1.5,
+            True,
+            [],
+            {},
+            b"TEST_API_KEY",
+        ]
+
+        for api_key in invalid_keys:
+            with self.subTest(
+                input_type=type(api_key).__name__
+            ):
+                with patch.object(
+                    OddsAPIConfig,
+                    "API_KEY",
+                    api_key,
+                ):
+                    with self.assertRaises(
+                        CollectorConfigurationError
+                    ) as context:
+                        OddsCollector()
+
+                error = context.exception
+
+                self.assertEqual(error.provider, "Odds API")
+                self.assertEqual(
+                    error.endpoint,
+                    "configuration",
+                )
+
+                self.assertIsNone(error.status_code)
+                self.assertIsNone(error.attempt)
+
+    @patch("collectors.odds_collector.requests.get")
+    def test_sensitive_http_response(self, mock_get):
+        secret = self.collector.api_key
+
+        response = requests.Response()
+        response.status_code = 401
+        response.url = (
+            f"https://example.com/sports?apiKey={secret}"
+        )
+        response._content = secret.encode("utf-8")
+
+        mock_get.return_value = response
+
+        with self.assertRaises(
+            CollectorHTTPError
+        ) as context:
+            try:
+                self.collector._request("sports")
+
+            except CollectorHTTPError:
+                self.assertNotIn(
+                    secret,
+                    traceback.format_exc(),
+                )
+                raise
+
+        error = context.exception
+
+        self.assertEqual(error.status_code, 401)
+
+        for representation in (
+            str(error),
+            repr(error),
+            repr(vars(error)),
+        ):
+            self.assertNotIn(secret, representation)
+
+        self.assertFalse(hasattr(error, "response"))
+        self.assertFalse(hasattr(error, "request"))
+        self.assertIsNone(error.__context__)
+        self.assertIsNone(error.__cause__)
+
+        mock_get.assert_called_once()
+
+    @patch("collectors.odds_collector.requests.get")
+    def test_unexpected_redirect_status(self, mock_get):
+        response = Mock()
+        response.status_code = 302
+        response.headers = {}
+
+        mock_get.return_value = response
+
+        with self.assertRaises(
+            CollectorHTTPError
+        ) as context:
+            self.collector._request("sports")
+
+        self.assertEqual(
+            context.exception.status_code,
+            302,
+        )
+
+        self.assertEqual(context.exception.attempt, 1)
+
+        mock_get.assert_called_once()
+        response.json.assert_not_called()
+
+    @patch("collectors.odds_collector.requests.get")
+    def test_rate_limit_without_automatic_retry(
+        self, mock_get
+    ):
+        response = Mock()
+        response.status_code = 429
+        response.headers = {
+            "Retry-After": "60",
+            "x-requests-remaining": "497",
+            "x-requests-used": "3",
+            "x-requests-last": "0",
+        }
+
+        mock_get.return_value = response
+
+        with self.assertRaises(RateLimitError) as context:
+            self.collector.get_odds("soccer_epl")
+
+        error = context.exception
+
+        self.assertEqual(error.status_code, 429)
+        self.assertEqual(error.attempt, 1)
+        self.assertEqual(
+            error.endpoint,
+            "sports/soccer_epl/odds",
+        )
+
+        self._assert_quota(497, 3, 0)
+
+        mock_get.assert_called_once()
+        response.json.assert_not_called()
+
+    @patch("collectors.odds_collector.requests.get")
+    def test_configuration_failure_without_http_request(
+        self, mock_get
+    ):
+        with patch.object(
+            OddsAPIConfig,
+            "API_KEY",
+            None,
+        ):
+            with self.assertRaises(
+                CollectorConfigurationError
+            ):
+                OddsCollector()
+
+        mock_get.assert_not_called()
 
 
 if __name__ == "__main__":

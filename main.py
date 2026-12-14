@@ -1,8 +1,8 @@
-
 import time
-import requests
+
 
 from config.settings import HttpConfig
+from collectors.exceptions import CollectorError
 from collectors.sportsdb_collector import SportsDBCollector
 from storage.json_storage import save_json
 
@@ -24,7 +24,7 @@ def collect_matches(collector, leagues):
 
             all_matches.extend(matches)
 
-        except requests.RequestException as error:
+        except CollectorError as error:
 
             print(f"ERROR: {league_name}: {error}")
 

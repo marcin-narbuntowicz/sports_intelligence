@@ -7,11 +7,26 @@ load_dotenv()
 
 
 class HttpConfig:
+    """Shared HTTP request and retry configuration."""
+
     MAX_ATTEMPTS = 3
-    DEFAULT_RETRY_DELAY = 60
     TIMEOUT = 30
     REQUEST_DELAY = 2
     USER_AGENT = "Mozilla/5.0"
+
+    # Retry and backoff configuration
+    DEFAULT_RETRY_DELAY = 60
+    INITIAL_BACKOFF_DELAY = 2
+    BACKOFF_MULTIPLIER = 2
+    MAX_RETRY_DELAY = 120
+
+    RETRYABLE_HTTP_STATUSES = frozenset({
+        429,
+        500,
+        502,
+        503,
+        504,
+    })
 
 
 class SportsDBConfig:

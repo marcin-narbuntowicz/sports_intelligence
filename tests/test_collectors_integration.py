@@ -13,6 +13,7 @@ from config.settings import (
 
 from collectors.sportsdb_collector import SportsDBCollector
 from collectors.odds_collector import OddsCollector
+from collectors.exceptions import CollectorNetworkError
 
 
 class TestCollectorsIntegration(unittest.TestCase):
@@ -172,7 +173,8 @@ class TestCollectorsIntegration(unittest.TestCase):
                     headers={
                         "User-Agent": HttpConfig.USER_AGENT
                     },
-                    timeout=HttpConfig.TIMEOUT
+                    timeout=HttpConfig.TIMEOUT,
+                    allow_redirects=False,
                 ),
                 call(
                     f"{OddsAPIConfig.BASE_URL}/sports/soccer_epl/odds",
@@ -254,14 +256,14 @@ class TestCollectorsIntegration(unittest.TestCase):
         mock_get.side_effect = [
             requests.ConnectionError(
                 "Simulated SportsDB failure"
-            ),
-            odds_response
-        ]
+            )
+            for _ in range(HttpConfig.MAX_ATTEMPTS)
+        ] + [odds_response]
 
         # Act & Assert SportsDB failure
 
         with self.assertRaises(
-            requests.ConnectionError
+            CollectorNetworkError
         ):
 
             self.sportsdb_collector.get_matches(
@@ -299,33 +301,29 @@ class TestCollectorsIntegration(unittest.TestCase):
         )
 
         self.assertEqual(
-            self.odds_collector.requests_used,
+            mock_get.call_count,
             4
         )
 
         self.assertEqual(
-            self.odds_collector.last_request_cost,
-            1
-        )
-
-        self.assertEqual(
-            mock_get.call_count,
-            2
-        )
-
-        self.assertEqual(
-            mock_get.call_args_list[0].args[0],
-            f"{SportsDBConfig.BASE_URL}/eventsnextleague.php"
-        )
-
-        self.assertEqual(
-            mock_get.call_args_list[1].args[0],
-            f"{OddsAPIConfig.BASE_URL}/sports/soccer_epl/odds"
+            [
+                request_call.args[0]
+                for request_call in mock_get.call_args_list
+            ],
+            [
+                f"{SportsDBConfig.BASE_URL}/eventsnextleague.php",
+                f"{SportsDBConfig.BASE_URL}/eventsnextleague.php",
+                f"{SportsDBConfig.BASE_URL}/eventsnextleague.php",
+                f"{OddsAPIConfig.BASE_URL}/sports/soccer_epl/odds",
+            ],
         )
 
         odds_response.json.assert_called_once()
 
-        mock_sleep.assert_not_called()
+        self.assertEqual(
+            mock_sleep.call_args_list,
+            [call(2.0), call(4.0)],
+        )
 
     @patch("collectors.sportsdb_collector.time.sleep")
     @patch("requests.get")
@@ -366,16 +364,36 @@ class TestCollectorsIntegration(unittest.TestCase):
         # Act & Assert Odds API failure
 
         with self.assertRaises(
-            requests.RequestException
+            CollectorNetworkError
         ) as context:
 
             self.odds_collector.get_odds(
                 "soccer_epl"
             )
 
+        error = context.exception
+
         self.assertEqual(
-            str(context.exception),
-            "Odds API request failed: ConnectionError"
+            error.provider,
+            "Odds API",
+        )
+
+        self.assertEqual(
+            error.endpoint,
+            "sports/soccer_epl/odds",
+        )
+
+        self.assertEqual(
+            error.message,
+            "Request communication failed",
+        )
+
+        self.assertEqual(error.attempt, 1)
+        self.assertIsNone(error.status_code)
+
+        self.assertNotIn(
+            self.odds_collector.api_key,
+            str(error),
         )
 
         # Act SportsDB collection
@@ -457,13 +475,16 @@ class TestCollectorsIntegration(unittest.TestCase):
             "events": recovered_matches
         }
 
-        mock_get.side_effect = [
-            initial_response,
-            requests.ConnectionError(
-                "Simulated SportsDB failure"
-            ),
-            recovered_response
-        ]
+        mock_get.side_effect = (
+            [initial_response]
+            + [
+                requests.ConnectionError(
+                    "Simulated SportsDB failure"
+                )
+                for _ in range(HttpConfig.MAX_ATTEMPTS)
+            ]
+            + [recovered_response]
+        )
 
         # Act & Assert initial collection
 
@@ -479,7 +500,7 @@ class TestCollectorsIntegration(unittest.TestCase):
         # Act & Assert failure
 
         with self.assertRaises(
-            requests.ConnectionError
+            CollectorNetworkError
         ):
 
             self.sportsdb_collector.get_matches(
@@ -506,14 +527,17 @@ class TestCollectorsIntegration(unittest.TestCase):
 
         self.assertEqual(
             mock_get.call_count,
-            3
+            5,
         )
 
         initial_response.json.assert_called_once()
 
         recovered_response.json.assert_called_once()
 
-        mock_sleep.assert_not_called()
+        self.assertEqual(
+            mock_sleep.call_args_list,
+            [call(2.0), call(4.0)],
+        )
 
     @patch("requests.get")
     def test_odds_api_recovery(
@@ -599,7 +623,7 @@ class TestCollectorsIntegration(unittest.TestCase):
         # Act & Assert failure
 
         with self.assertRaises(
-            requests.RequestException
+            CollectorNetworkError
         ):
 
             self.odds_collector.get_odds(

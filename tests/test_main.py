@@ -1,9 +1,8 @@
-
 import unittest
-import requests
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
 
+from collectors.exceptions import CollectorNetworkError
 from main import collect_matches, save_matches
 
 
@@ -53,9 +52,12 @@ class TestMatchCollection(unittest.TestCase):
 
         self.collector.get_matches.side_effect = [
             [{"idEvent": "1001"}],
-            requests.exceptions.ConnectionError(
-                "Simulated API failure"
-            )
+            CollectorNetworkError(
+                "SportsDB",
+                "eventsnextleague.php",
+                "Simulated API failure",
+                attempt=1,
+            ),
         ]
 
         matches, failed_leagues = collect_matches(
@@ -74,6 +76,73 @@ class TestMatchCollection(unittest.TestCase):
         self.assertEqual(
             failed_leagues,
             ["German Bundesliga"]
+        )
+
+    @patch("main.time.sleep")
+    def test_collection_continues_after_failure(
+        self, mock_sleep
+    ):
+        # Arrange
+        leagues = [
+            {
+                "idLeague": "4328",
+                "strLeague": "English Premier League",
+            },
+            {
+                "idLeague": "4331",
+                "strLeague": "German Bundesliga",
+            },
+            {
+                "idLeague": "4335",
+                "strLeague": "Spanish La Liga",
+            },
+        ]
+
+        self.collector.get_matches.side_effect = [
+            [{"idEvent": "1001"}],
+            CollectorNetworkError(
+                "SportsDB",
+                "eventsnextleague.php",
+                "Simulated API failure",
+                attempt=1,
+            ),
+            [{"idEvent": "1003"}],
+        ]
+
+        # Act
+        matches, failed_leagues = collect_matches(
+            self.collector,
+            leagues,
+        )
+
+        # Assert collected matches
+        self.assertEqual(
+            matches,
+            [
+                {"idEvent": "1001"},
+                {"idEvent": "1003"},
+            ],
+        )
+
+        # Assert failed league
+        self.assertEqual(
+            failed_leagues,
+            ["German Bundesliga"],
+        )
+
+        # Assert collection continued after failure
+        self.assertEqual(
+            self.collector.get_matches.call_args_list,
+            [
+                call("4328"),
+                call("4331"),
+                call("4335"),
+            ],
+        )
+
+        self.assertEqual(
+            self.collector.get_matches.call_count,
+            3,
         )
 
     @patch("main.save_json")

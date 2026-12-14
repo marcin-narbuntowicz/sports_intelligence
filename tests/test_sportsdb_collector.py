@@ -3,7 +3,14 @@ import unittest
 from unittest.mock import Mock, patch, call
 
 import requests
-
+from collectors.exceptions import (
+    CollectorConfigurationError,
+    CollectorNetworkError,
+    CollectorTimeoutError,
+    CollectorHTTPError,
+    CollectorResponseError,
+    RateLimitError,
+)
 from config.settings import HttpConfig, SportsDBConfig
 from collectors.sportsdb_collector import SportsDBCollector
 
@@ -54,10 +61,11 @@ class TestSportsDBCollector(unittest.TestCase):
             headers={
                 "User-Agent": HttpConfig.USER_AGENT
             },
-            timeout=HttpConfig.TIMEOUT
+            timeout=HttpConfig.TIMEOUT,
+            allow_redirects=False,
         )
 
-        mock_response.raise_for_status.assert_called_once_with()
+        mock_response.raise_for_status.assert_not_called()
 
         mock_response.json.assert_called_once_with()
 
@@ -86,7 +94,8 @@ class TestSportsDBCollector(unittest.TestCase):
             headers={
                 "User-Agent": HttpConfig.USER_AGENT
             },
-            timeout=HttpConfig.TIMEOUT
+            timeout=HttpConfig.TIMEOUT,
+            allow_redirects=False,
         )
 
     @patch("collectors.sportsdb_collector.time.sleep")
@@ -293,7 +302,8 @@ class TestSportsDBCollector(unittest.TestCase):
             headers={
                 "User-Agent": HttpConfig.USER_AGENT
             },
-            timeout=HttpConfig.TIMEOUT
+            timeout=HttpConfig.TIMEOUT,
+            allow_redirects=False,
         )
 
         self.assertEqual(
@@ -307,7 +317,7 @@ class TestSportsDBCollector(unittest.TestCase):
 
         rate_limit_response.raise_for_status.assert_not_called()
 
-        success_response.raise_for_status.assert_called_once()
+        success_response.raise_for_status.assert_not_called()
 
         success_response.json.assert_called_once()
 
@@ -444,174 +454,190 @@ class TestSportsDBCollector(unittest.TestCase):
 
         success_response.json.assert_called_once()
 
+
     @patch("collectors.sportsdb_collector.time.sleep")
     @patch("collectors.sportsdb_collector.requests.get")
     def test_maximum_retry_attempts(
         self, mock_get, mock_sleep
     ):
-
         responses = [
             self._create_response(
                 status_code=429,
-                headers={"Retry-After": "60"}
+                headers={"Retry-After": "60"},
             )
             for _ in range(HttpConfig.MAX_ATTEMPTS)
         ]
 
         mock_get.side_effect = responses
 
-        with self.assertRaises(
-            requests.HTTPError
-        ) as context:
-
+        with self.assertRaises(RateLimitError) as context:
             self.collector._request(
                 "eventsnextleague.php",
-                params={"id": "4328"}
+                params={"id": "4328"},
             )
 
-        self.assertEqual(
-            str(context.exception),
-            "HTTP 429"
-        )
+        error = context.exception
+
+        self.assertEqual(error.provider, "SportsDB")
+        self.assertEqual(error.endpoint, "eventsnextleague.php")
+        self.assertEqual(error.status_code, 429)
+        self.assertEqual(error.retry_after, 60)
+        self.assertEqual(error.attempt, HttpConfig.MAX_ATTEMPTS)
 
         self.assertEqual(
             mock_get.call_count,
-            HttpConfig.MAX_ATTEMPTS
+            HttpConfig.MAX_ATTEMPTS,
         )
 
         self.assertEqual(
             mock_sleep.call_count,
-            HttpConfig.MAX_ATTEMPTS - 1
+            HttpConfig.MAX_ATTEMPTS - 1,
         )
 
         self.assertEqual(
             mock_sleep.call_args_list,
-            [call(60)] * (HttpConfig.MAX_ATTEMPTS - 1)
+            [call(60)] * (HttpConfig.MAX_ATTEMPTS - 1),
         )
 
         for response in responses:
-
             response.json.assert_not_called()
-
-        for response in responses[:-1]:
-
             response.raise_for_status.assert_not_called()
-
-        responses[-1].raise_for_status.assert_called_once()
 
     @patch("collectors.sportsdb_collector.time.sleep")
     @patch("collectors.sportsdb_collector.requests.get")
     def test_http_error_propagation(
         self, mock_get, mock_sleep
     ):
-
-        status_codes = [
-            400,
-            401,
-            403,
-            404,
-            500,
-            503
+        test_cases = [
+            (400, 1, []),
+            (401, 1, []),
+            (403, 1, []),
+            (404, 1, []),
+            (500, 3, [call(2.0), call(4.0)]),
+            (502, 3, [call(2.0), call(4.0)]),
+            (503, 3, [call(2.0), call(4.0)]),
+            (504, 3, [call(2.0), call(4.0)]),
         ]
 
-        for status_code in status_codes:
-
+        for status_code, expected_attempts, expected_delays in test_cases:
             with self.subTest(status_code=status_code):
-
                 mock_get.reset_mock()
                 mock_sleep.reset_mock()
 
                 response = requests.Response()
                 response.status_code = status_code
-                response.url = (
-                    "https://example.com/test"
-                )
+                response.url = "https://example.com/test"
 
                 mock_get.return_value = response
 
-                with patch.object(
-                    response, "json"
-                ) as mock_json:
-
+                with patch.object(response, "json") as mock_json:
                     with self.assertRaises(
-                        requests.HTTPError
+                        CollectorHTTPError
                     ) as context:
-
                         self.collector._request(
                             "all_leagues.php"
                         )
 
-                    self.assertEqual(
-                        context.exception.response.status_code,
-                        status_code
-                    )
+                    error = context.exception
+
+                    self.assertEqual(error.status_code, status_code)
+                    self.assertEqual(error.provider, "SportsDB")
+                    self.assertEqual(error.endpoint, "all_leagues.php")
+                    self.assertEqual(error.attempt, expected_attempts)
+                    self.assertIsNone(error.retry_after)
+
+                    self.assertNotIn(response.url, str(error))
+                    self.assertFalse(hasattr(error, "response"))
 
                     mock_json.assert_not_called()
 
-                mock_get.assert_called_once()
+                self.assertEqual(
+                    mock_get.call_count,
+                    expected_attempts,
+                )
 
-                mock_sleep.assert_not_called()
+                self.assertEqual(
+                    mock_sleep.call_args_list,
+                    expected_delays,
+                )
 
     @patch("collectors.sportsdb_collector.time.sleep")
     @patch("collectors.sportsdb_collector.requests.get")
     def test_network_exception_propagation(
         self, mock_get, mock_sleep
     ):
-
-        exception_types = [
-            requests.ConnectionError,
-            requests.ConnectTimeout,
-            requests.ReadTimeout
+        test_cases = [
+            (
+                requests.ConnectionError,
+                CollectorNetworkError,
+            ),
+            (
+                requests.ConnectTimeout,
+                CollectorTimeoutError,
+            ),
+            (
+                requests.ReadTimeout,
+                CollectorTimeoutError,
+            ),
         ]
 
-        for exception_type in exception_types:
-
+        for source_type, target_type in test_cases:
             with self.subTest(
-                exception_type=exception_type.__name__
+                exception_type=source_type.__name__
             ):
-
                 mock_get.reset_mock()
                 mock_sleep.reset_mock()
 
-                expected_error = exception_type(
+                original_error = source_type(
                     "Simulated network failure"
                 )
 
-                mock_get.side_effect = expected_error
+                mock_get.side_effect = original_error
 
-                with self.assertRaises(
-                    exception_type
-                ) as context:
-
+                with self.assertRaises(target_type) as context:
                     self.collector._request(
                         "all_leagues.php"
                     )
 
-                self.assertIs(
-                    context.exception,
-                    expected_error
+                error = context.exception
+
+                self.assertIsNot(error, original_error)
+                self.assertEqual(error.provider, "SportsDB")
+                self.assertEqual(error.endpoint, "all_leagues.php")
+                self.assertEqual(error.attempt, 3)
+                self.assertIsNone(error.status_code)
+                self.assertIsNone(error.retry_after)
+                self.assertIsNone(error.__context__)
+                self.assertIsNone(error.__cause__)
+
+                self.assertNotIn(
+                    "Simulated network failure",
+                    str(error),
                 )
 
-                mock_get.assert_called_once()
+                self.assertEqual(
+                    mock_get.call_count,
+                    3,
+                )
 
-                mock_sleep.assert_not_called()
+                self.assertEqual(
+                    mock_sleep.call_args_list,
+                    [call(2.0), call(4.0)],
+                )
 
     @patch("collectors.sportsdb_collector.time.sleep")
     @patch("collectors.sportsdb_collector.requests.get")
     def test_invalid_json_propagation(
         self, mock_get, mock_sleep
     ):
-
         invalid_bodies = {
             "html": b"<html>Server error</html>",
             "empty": b"",
-            "incomplete": b'{"events": ['
+            "incomplete": b'{"events": [',
         }
 
         for scenario, body in invalid_bodies.items():
-
             with self.subTest(scenario=scenario):
-
                 mock_get.reset_mock()
                 mock_sleep.reset_mock()
 
@@ -623,16 +649,167 @@ class TestSportsDBCollector(unittest.TestCase):
                 mock_get.return_value = response
 
                 with self.assertRaises(
-                    requests.exceptions.JSONDecodeError
-                ):
-
+                    CollectorResponseError
+                ) as context:
                     self.collector._request(
                         "all_leagues.php"
                     )
 
-                mock_get.assert_called_once()
+                error = context.exception
 
+                self.assertEqual(error.provider, "SportsDB")
+                self.assertEqual(error.endpoint, "all_leagues.php")
+                self.assertEqual(error.status_code, 200)
+                self.assertEqual(error.attempt, 1)
+                self.assertIsNone(error.__context__)
+                self.assertIsNone(error.__cause__)
+
+                self.assertIn(
+                    "Invalid JSON response",
+                    str(error),
+                )
+
+                mock_get.assert_called_once()
                 mock_sleep.assert_not_called()
+
+    @patch("collectors.sportsdb_collector.time.sleep")
+    @patch("collectors.sportsdb_collector.requests.get")
+    def test_sensitive_network_exception(
+        self, mock_get, mock_sleep
+    ):
+        secret = "TEST_SECRET_NOT_REAL"
+
+        mock_get.side_effect = requests.ConnectionError(
+            f"https://example.com/?apiKey={secret}"
+        )
+
+        with self.assertRaises(
+            CollectorNetworkError
+        ) as context:
+            self.collector._request("all_leagues.php")
+
+        error = context.exception
+
+        self.assertNotIn(secret, str(error))
+        self.assertNotIn(secret, repr(error))
+        self.assertNotIn(secret, repr(vars(error)))
+        self.assertIsNone(error.__context__)
+        self.assertIsNone(error.__cause__)
+
+        self.assertEqual(error.attempt, 3)
+
+        self.assertEqual(
+            mock_get.call_count,
+            3,
+        )
+
+        self.assertEqual(
+            mock_sleep.call_args_list,
+            [call(2.0), call(4.0)],
+        )
+
+    @patch("collectors.sportsdb_collector.requests.get")
+    def test_sensitive_http_response_url(self, mock_get):
+        secret = "TEST_SECRET_NOT_REAL"
+
+        response = requests.Response()
+        response.status_code = 401
+        response.url = (
+            f"https://example.com/?apiKey={secret}"
+        )
+
+        mock_get.return_value = response
+
+        with self.assertRaises(
+            CollectorHTTPError
+        ) as context:
+            self.collector._request("all_leagues.php")
+
+        error = context.exception
+
+        self.assertEqual(error.status_code, 401)
+        self.assertNotIn(secret, str(error))
+        self.assertNotIn(secret, repr(error))
+        self.assertNotIn(secret, repr(vars(error)))
+        self.assertFalse(hasattr(error, "response"))
+
+        mock_get.assert_called_once()
+
+    @patch("collectors.sportsdb_collector.requests.get")
+    def test_sensitive_invalid_json_response(self, mock_get):
+        secret = "TEST_SECRET_NOT_REAL"
+
+        response = requests.Response()
+        response.status_code = 200
+        response.encoding = "utf-8"
+        response._content = secret.encode("utf-8")
+
+        mock_get.return_value = response
+
+        with self.assertRaises(
+            CollectorResponseError
+        ) as context:
+            self.collector._request("all_leagues.php")
+
+        error = context.exception
+
+        self.assertNotIn(secret, str(error))
+        self.assertNotIn(secret, repr(error))
+        self.assertNotIn(secret, repr(vars(error)))
+        self.assertIsNone(error.__context__)
+        self.assertIsNone(error.__cause__)
+
+        mock_get.assert_called_once()
+
+    @patch("collectors.sportsdb_collector.time.sleep")
+    @patch("collectors.sportsdb_collector.requests.get")
+    def test_unexpected_redirect_status(
+        self, mock_get, mock_sleep
+    ):
+        response = self._create_response(status_code=302)
+
+        mock_get.return_value = response
+
+        with self.assertRaises(
+            CollectorHTTPError
+        ) as context:
+            self.collector._request("all_leagues.php")
+
+        self.assertEqual(
+            context.exception.status_code,
+            302,
+        )
+
+        mock_get.assert_called_once()
+        mock_sleep.assert_not_called()
+        response.json.assert_not_called()
+
+    @patch.object(HttpConfig, "MAX_ATTEMPTS", 0)
+    @patch("collectors.sportsdb_collector.time.sleep")
+    @patch("collectors.sportsdb_collector.requests.get")
+    def test_zero_configured_attempts(
+        self, mock_get, mock_sleep
+    ):
+        with self.assertRaises(
+            CollectorConfigurationError
+        ) as context:
+            self.collector._request("all_leagues.php")
+
+        error = context.exception
+
+        self.assertEqual(error.provider, "SportsDB")
+        self.assertEqual(error.endpoint, "configuration")
+        self.assertIsNone(error.status_code)
+        self.assertIsNone(error.attempt)
+        self.assertIsNone(error.retry_after)
+
+        self.assertIn(
+            "MAX_ATTEMPTS must be a positive integer",
+            str(error),
+        )
+
+        mock_get.assert_not_called()
+        mock_sleep.assert_not_called()
 
 
 if __name__ == "__main__":
